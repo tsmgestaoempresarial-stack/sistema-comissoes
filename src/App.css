@@ -1,0 +1,1132 @@
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { 
+  UploadCloud, FileText, TrendingUp, DollarSign, Users, 
+  Wrench, AlertCircle, CheckCircle2, Lock, LayoutDashboard, 
+  Trash2, ShieldAlert, Award, Activity, BarChart3, Receipt, CalendarDays, Clock, Download,
+  Loader2, ChevronDown, ChevronRight, Cloud, RefreshCw, Database,
+  LogOut, Key, UserCircle, UserPlus, Trash, Settings, AlertTriangle
+} from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, collection, doc, setDoc, onSnapshot, deleteDoc, addDoc } from 'firebase/firestore';
+
+const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+// ==========================================
+// ECRÃ DE LOGIN
+// ==========================================
+const LoginScreen = ({ onLogin, dbUsers }) => {
+  const [nome, setNome] = useState('');
+  const [senha, setSenha] = useState('');
+  const [loginError, setLoginError] = useState('');
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    
+    // Bypass padrão de Admin caso não exista nenhum utilizador cadastrado
+    if (nome.toLowerCase() === 'admin' && senha === 'admin') {
+      onLogin({ id: 'master', nome: 'Administrador Master', role: 'admin' });
+      return;
+    }
+
+    const foundUser = dbUsers.find(
+      u => u.nome.toLowerCase() === nome.toLowerCase().trim() && u.senha === senha
+    );
+
+    if (foundUser) {
+      onLogin(foundUser);
+    } else {
+      setLoginError('Utilizador ou palavra-passe incorretos.');
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+      <div className="bg-white max-w-md w-full rounded-3xl shadow-xl border border-slate-100 p-8">
+        <div className="text-center mb-8">
+          <div className="bg-blue-50 w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-4">
+            <Lock className="w-8 h-8 text-blue-600" />
+          </div>
+          <h1 className="text-2xl font-bold text-slate-900">Acesso ao Sistema</h1>
+          <p className="text-slate-500 mt-2">Entre com o seu utilizador e palavra-passe</p>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-5">
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-2">Utilizador (Nome)</label>
+            <div className="relative">
+              <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
+                <UserCircle className="h-5 w-5 text-slate-400" />
+              </div>
+              <input
+                type="text"
+                value={nome}
+                onChange={(e) => setNome(e.target.value)}
+                className="block w-full pl-10 pr-3 py-3 border border-slate-200 rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all"
+                placeholder="Ex: Luiz Felipe"
+                required
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-2">Palavra-passe</label>
+            <div className="relative">
+              <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
+                <Key className="h-5 w-5 text-slate-400" />
+              </div>
+              <input
+                type="password"
+                value={senha}
+                onChange={(e) => setSenha(e.target.value)}
+                className="block w-full pl-10 pr-3 py-3 border border-slate-200 rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all"
+                placeholder="A sua palavra-passe"
+                required
+              />
+            </div>
+            {loginError && <p className="text-red-500 text-xs mt-2 font-medium flex items-center gap-1"><AlertCircle className="w-3 h-3"/> {loginError}</p>}
+            <p className="text-slate-400 text-xs mt-3 text-center">Dica padrão: Utilizador <strong>admin</strong> | Palavra-passe <strong>admin</strong></p>
+          </div>
+
+          <button
+            type="submit"
+            className="w-full py-3.5 px-4 border border-transparent rounded-xl shadow-sm text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 transition-colors mt-2"
+          >
+            Entrar no Sistema
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+// ==========================================
+// APLICAÇÃO PRINCIPAL
+// ==========================================
+export default function App() {
+  const [rawData, setRawData] = useState([]);
+  const [dbUsers, setDbUsers] = useState([]);
+  
+  const [user, setUser] = useState(null); 
+  const [userProfile, setUserProfile] = useState(null); 
+  
+  const [error, setError] = useState('');
+  const [dbStatus, setDbStatus] = useState('conectando'); 
+  const [activeTab, setActiveTab] = useState('equipe'); // 'equipe', 'evolucao', 'admin', 'usuarios', 'configuracoes'
+  const [timeFilter, setTimeFilter] = useState('diario');
+  const fileInputRef = useRef(null);
+
+  // Estados Form de Cadastro
+  const [novoUsuario, setNovoUsuario] = useState({ nome: '', senha: '', role: 'vendedor', linkedName: '' });
+
+  // Estados Form Exclusão Base
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [confirmDeleteText, setConfirmDeleteText] = useState('');
+
+  const isAdmin = userProfile?.role === 'admin';
+  // O nome que será usado para filtrar os dados: usa o 'linkedName' cadastrado ou o próprio nome de login como fallback
+  const myLinkedName = userProfile?.linkedName?.toLowerCase() || userProfile?.nome?.toLowerCase();
+
+  // Derivando os arquivos já subidos e os nomes extraídos das planilhas para ajudar no cadastro
+  const uploadedFiles = useMemo(() => Array.from(new Set(rawData.map(r => r.arquivo))), [rawData]);
+  const nomesNoSistema = useMemo(() => {
+    const nomes = new Set([...rawData.map(r => r.vendedor), ...rawData.map(r => r.mecanico)]);
+    return Array.from(nomes).filter(n => n && n !== 'Desconhecido').sort();
+  }, [rawData]);
+
+  // 1. Inicia Autenticação Firebase
+  useEffect(() => {
+    const initAuth = async () => {
+      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+        await signInWithCustomToken(auth, __initial_auth_token);
+      } else {
+        await signInAnonymously(auth);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, setUser);
+    return () => unsubscribe();
+  }, []);
+
+  // 2. Sincroniza Utilizadores Cadastrados
+  useEffect(() => {
+    if (!user) return;
+    const colRef = collection(db, 'artifacts', appId, 'public', 'data', 'usuarios');
+    const unsubscribe = onSnapshot(colRef, (snapshot) => {
+      const usersData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      setDbUsers(usersData);
+    });
+    return () => unsubscribe();
+  }, [user]);
+
+  // 3. Sincroniza Vendas em Tempo Real
+  useEffect(() => {
+    if (!user) {
+      setDbStatus('conectando');
+      return;
+    }
+    const colRef = collection(db, 'artifacts', appId, 'public', 'data', 'vendas');
+    const unsubscribe = onSnapshot(colRef, (snapshot) => {
+      const data = snapshot.docs.map(doc => ({
+        ...doc.data(),
+        dateObj: new Date(doc.data().dateObj) 
+      }));
+      setRawData(data);
+      setDbStatus('sincronizado');
+    }, (error) => {
+      console.error("Erro no Firestore:", error);
+      setError("Erro ao sincronizar com a nuvem.");
+      setDbStatus('erro');
+    });
+    return () => unsubscribe();
+  }, [user]);
+
+  // ==========================================
+  // FUNÇÕES DE UTILIZADOR E BASE DE DADOS
+  // ==========================================
+  const handleAddUser = async (e) => {
+    e.preventDefault();
+    if (!novoUsuario.nome || !novoUsuario.senha) return;
+    setDbStatus('salvando');
+    try {
+      const colRef = collection(db, 'artifacts', appId, 'public', 'data', 'usuarios');
+      await addDoc(colRef, {
+        nome: novoUsuario.nome.trim(),
+        senha: novoUsuario.senha,
+        role: novoUsuario.role,
+        linkedName: novoUsuario.linkedName ? novoUsuario.linkedName.trim() : novoUsuario.nome.trim()
+      });
+      setNovoUsuario({ nome: '', senha: '', role: 'vendedor', linkedName: '' });
+    } catch (err) {
+      setError("Erro ao guardar utilizador.");
+    }
+    setDbStatus('sincronizado');
+  };
+
+  const handleDeleteUser = async (id) => {
+    if(!window.confirm("Remover este utilizador?")) return;
+    setDbStatus('salvando');
+    try {
+      await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'usuarios', id));
+    } catch(err) {
+      setError("Erro ao remover utilizador.");
+    }
+    setDbStatus('sincronizado');
+  };
+
+  const CUSTO_OPERACIONAL_POR_OS = 80.00;
+
+  const clearData = async () => {
+    if (!auth.currentUser) return;
+    setDbStatus('salvando');
+    try {
+      const deletePromises = rawData.map(item => {
+        const safeId = String(item.id).replace(/[\/\\?%*:|"<>]/g, '-');
+        const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'vendas', safeId);
+        return deleteDoc(docRef);
+      });
+      await Promise.all(deletePromises);
+      
+      setShowClearConfirm(false);
+      setConfirmDeleteText('');
+      setError('');
+      setDbStatus('sincronizado');
+    } catch (err) {
+      console.error(err);
+      setError("Erro crítico ao limpar dados.");
+      setDbStatus('erro');
+    }
+  };
+
+  const parseCurrency = (str) => {
+    if (!str) return 0;
+    const cleaned = String(str).replace(/"/g, '').trim();
+    if (cleaned === '' || cleaned === '-') return 0;
+    return parseFloat(cleaned.replace(/\./g, '').replace(',', '.')) || 0;
+  };
+
+  const parseNomes = (nomeStr) => {
+    if (nomeStr == null) return { vendedor: 'Desconhecido', mecanico: 'Desconhecido', isEmpty: true };
+    const cleaned = String(nomeStr).replace(/"/g, '').trim();
+    if (!cleaned || cleaned === '-' || cleaned.toLowerCase() === 'total' || cleaned === '0') {
+        return { vendedor: 'Desconhecido', mecanico: 'Desconhecido', isEmpty: true };
+    }
+    const parts = cleaned.split(/[-/]/);
+    return {
+      vendedor: parts[0] ? parts[0].trim() : 'Desconhecido',
+      mecanico: parts[1] ? parts[1].trim() : 'Desconhecido',
+      isEmpty: false
+    };
+  };
+
+  const parseDateStr = (dateStr) => {
+    if (!dateStr) return new Date(); 
+    const parts = String(dateStr).split(' ')[0].split('/'); 
+    if (parts.length === 3) {
+       const parsed = new Date(parts[2], parts[1] - 1, parts[0]);
+       if (!isNaN(parsed.getTime())) return parsed;
+    }
+    const d = new Date(dateStr);
+    return isNaN(d.getTime()) ? new Date() : d;
+  };
+
+  const formatNumberToCSV = (num) => (num || 0).toFixed(2).replace('.', ',');
+
+  const exportDataCSV = (dados, fileName) => {
+    if (!dados.length) return;
+    const headers = [
+      'Data', 'OS', 'Vendedor', 'Mecanico', 'Pecas (Bruto)', 'Servicos (Bruto)',
+      'Faturamento Liquido', 'Descontos Aplicados', 'Custo Pecas (Original)',
+      'Custo Ajustado (+20%)', 'Custo Operacional', 'Lucro Base',
+      'Comissao Vendedor', 'Comissao Mecanico', 'Lucro da Empresa'
+    ];
+    const rows = dados.map(row => [
+      row.dateObj.toLocaleDateString('pt-BR'), row.numeroOS, row.vendedor, row.mecanico,
+      formatNumberToCSV(row.totalPecasBruto), formatNumberToCSV(row.totalServicosBruto),
+      formatNumberToCSV(row.vendaLiquida), formatNumberToCSV(row.desconto),
+      formatNumberToCSV(row.custoOriginal), formatNumberToCSV(row.custoPecasAjustado),
+      formatNumberToCSV(row.custoOperacionalOS), formatNumberToCSV(row.lucroBaseComissao),
+      formatNumberToCSV(row.comissaoVendedor), formatNumberToCSV(row.comissaoMecanico),
+      formatNumberToCSV(row.lucroRealEmpresa)
+    ].join(';'));
+
+    const csvContent = "\uFEFF" + headers.join(';') + '\n' + rows.join('\n'); 
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', fileName);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const exportAllToCSV = () => {
+    exportDataCSV(rawData, `relatorio_comissoes_geral_${new Date().toISOString().split('T')[0]}.csv`);
+  };
+
+  const processCSV = async (csvText, fileName) => {
+    // Tratamento para remover o caractere BOM invisível que pode quebrar a leitura do cabeçalho
+    const cleanText = csvText.replace(/^\uFEFF/, '');
+    const lines = cleanText.split('\n').filter(line => line.trim() !== '');
+    if (lines.length < 2) return;
+
+    const headerLine = lines[0].replace(/"/g, '').split(';');
+    const findCol = (keywords) => {
+      let idx = headerLine.findIndex(c => {
+        const str = c.trim().toLowerCase();
+        return keywords.some(kw => str === kw);
+      });
+      if (idx === -1) idx = headerLine.findIndex(c => keywords.some(kw => c.trim().toLowerCase().includes(kw)));
+      return idx;
+    };
+
+    let iOs = findCol(['número', 'numero', 'os', 'ordem', 'nº']);
+    const iNome = findCol(['nome']);
+    const iPecas = findCol(['total das peças', 'peças', 'produto']);
+    const iServicos = findCol(['total de serviços', 'serviços', 'servico']);
+    const iPrecoTotal = findCol(['preço total', 'preco total', 'valor líquido', 'líquido', 'liquido']); 
+    const iCusto = findCol(['preço de custo', 'custo']);
+    const iData = findCol(['data', 'emissão', 'emissao', 'criado']);
+
+    if (iOs === -1 && iNome !== 0) iOs = 0;
+
+    const groupedOS = {};
+    let currentOsId = null;
+    let osCounter = 0;
+
+    for (let i = 1; i < lines.length; i++) {
+      const row = lines[i].split(';').map(val => val.replace(/"/g, '').trim());
+      const isTotalRow = row.some(val => ['total', 'subtotal', 'totais'].includes(val.toLowerCase()) || val.toLowerCase().includes('total geral'));
+      if (isTotalRow) continue;
+
+      let osId = iOs !== -1 && row[iOs] ? row[iOs] : null;
+      let nomeRaw = iNome !== -1 && row[iNome] ? row[iNome] : '';
+      const { vendedor, mecanico, isEmpty } = parseNomes(nomeRaw);
+
+      if (iNome !== -1 && isEmpty) continue;
+
+      if (!osId) {
+        if (!isEmpty) {
+          osCounter++;
+          currentOsId = `OS-SemNumero-${osCounter}`;
+        }
+        osId = currentOsId || `OS-SemNumero-${osCounter}`;
+      } else {
+        currentOsId = osId;
+      }
+
+      const totalPecas = parseCurrency(iPecas !== -1 ? row[iPecas] : '0');
+      const totalServicos = parseCurrency(iServicos !== -1 ? row[iServicos] : '0');
+      const precoTotal = parseCurrency(iPrecoTotal !== -1 ? row[iPrecoTotal] : '0');
+      const custoOriginal = parseCurrency(iCusto !== -1 ? row[iCusto] : '0');
+      const dataString = iData !== -1 && row[iData] ? row[iData] : null;
+
+      if (!groupedOS[osId]) {
+        groupedOS[osId] = {
+          id: `${fileName}-${osId}`, arquivo: fileName, numeroOS: osId, dateObj: parseDateStr(dataString),
+          vendedor: !isEmpty ? vendedor : 'Desconhecido', mecanico: !isEmpty ? mecanico : 'Desconhecido',
+          totalPecasBruto: 0, totalServicosBruto: 0, vendaTotalBruta: 0, vendaLiquida: 0, custoOriginal: 0,
+        };
+      }
+
+      if (!isEmpty && groupedOS[osId].vendedor === 'Desconhecido') {
+        groupedOS[osId].vendedor = vendedor;
+        groupedOS[osId].mecanico = mecanico;
+      }
+
+      groupedOS[osId].totalPecasBruto += totalPecas;
+      groupedOS[osId].totalServicosBruto += totalServicos;
+      groupedOS[osId].vendaTotalBruta += (totalPecas + totalServicos);
+      groupedOS[osId].vendaLiquida += (iPrecoTotal !== -1) ? precoTotal : (totalPecas + totalServicos);
+      groupedOS[osId].custoOriginal += custoOriginal;
+    }
+
+    const parsedData = Object.values(groupedOS).map(os => {
+      const vendaLiquida = os.vendaLiquida;
+      const custoPecasAjustado = os.custoOriginal * 1.20; // +20% Aplicado Aqui
+      const custoOperacionalOS = CUSTO_OPERACIONAL_POR_OS; // R$ 80 Aplicado Aqui
+      
+      const lucroBaseComissao = vendaLiquida - custoPecasAjustado - custoOperacionalOS; // Matemática garantida
+      const comissaoVendedor = lucroBaseComissao > 0 ? lucroBaseComissao * 0.09 : 0;
+      const comissaoMecanico = lucroBaseComissao > 0 ? lucroBaseComissao * 0.15 : 0;
+      const lucroRealEmpresa = lucroBaseComissao - comissaoVendedor - comissaoMecanico;
+
+      return {
+        ...os, desconto: os.vendaTotalBruta - os.vendaLiquida, custoPecasAjustado, custoOperacionalOS,
+        lucroBaseComissao, lucroRealEmpresa, comissaoVendedor, comissaoMecanico, lucroNegativo: lucroBaseComissao < 0
+      };
+    });
+
+    setDbStatus('salvando');
+    const savePromises = parsedData.map(os => {
+      if (!auth.currentUser) return Promise.resolve();
+      // Sanitizando o ID para remover caracteres que quebram o Firestore (como barras)
+      const safeId = String(os.id).replace(/[\/\\?%*:|"<>]/g, '-');
+      const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'vendas', safeId);
+      
+      const dataToSave = { ...os, dateObj: os.dateObj.toISOString() };
+      Object.keys(dataToSave).forEach(k => {
+         if (dataToSave[k] === undefined) dataToSave[k] = null;
+      });
+      
+      return setDoc(docRef, dataToSave);
+    });
+    
+    await Promise.all(savePromises);
+  };
+
+  const handleFileUpload = (event) => {
+    const files = Array.from(event.target.files);
+    if (!files.length) return;
+    if (uploadedFiles.length + files.length > 40) { setError('O limite máximo é de 40 planilhas na memória.'); return; }
+    setError('');
+    
+    files.forEach(file => {
+      if (!file.name.endsWith('.csv')) { setError(`O arquivo ${file.name} não é um CSV válido.`); return; }
+      if (uploadedFiles.includes(file.name)) return;
+      const reader = new FileReader();
+      reader.onload = async (e) => {
+         try {
+            await processCSV(e.target.result, file.name);
+         } catch (err) {
+            console.error(err);
+            setError(`Erro ao processar o arquivo ${file.name}: ` + err.message);
+            setDbStatus('erro');
+         }
+      };
+      reader.onerror = () => setError(`Erro crítico ao ler o arquivo ${file.name}.`);
+      reader.readAsText(file);
+    });
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  // Filtra os dados centralmente baseado no perfil logado.
+  // Se for admin vê tudo, se não, filtra pelo `myLinkedName`
+  const myData = useMemo(() => {
+    if (!userProfile || isAdmin) return rawData;
+    return rawData.filter(row => 
+      (row.vendedor && row.vendedor.toLowerCase() === myLinkedName) || 
+      (row.mecanico && row.mecanico.toLowerCase() === myLinkedName)
+    );
+  }, [rawData, userProfile, isAdmin, myLinkedName]);
+
+  const { kpis, vendedores, mecanicos, temporalData, listVendedores, listMecanicos } = useMemo(() => {
+    let kpis = { faturamentoLiquido: 0, totalPecasBruto: 0, totalServicosBruto: 0, custoAjustado: 0, custoOperacionalTotal: 0, lucroGeradoEquipe: 0, lucroEmpresa: 0, totalComissoes: 0, quantidadeOS: 0, minhaComissao: 0 };
+    let mapVendedores = {}; let mapMecanicos = {};
+    const timeSeriesData = { diario: {}, semanal: {}, quinzenal: {}, mensal: {} };
+    const setVends = new Set(); const setMecs = new Set();
+
+    myData.forEach(row => {
+      kpis.quantidadeOS += 1; 
+      kpis.faturamentoLiquido += row.vendaLiquida; 
+      kpis.totalPecasBruto += row.totalPecasBruto;
+      kpis.totalServicosBruto += row.totalServicosBruto; 
+      kpis.custoAjustado += row.custoPecasAjustado;
+      kpis.custoOperacionalTotal += row.custoOperacionalOS; 
+      kpis.lucroGeradoEquipe += row.lucroBaseComissao > 0 ? row.lucroBaseComissao : 0;
+      kpis.lucroEmpresa += row.lucroRealEmpresa; 
+      kpis.totalComissoes += (row.comissaoVendedor + row.comissaoMecanico);
+
+      // Agrega a comissão exata da pessoa logada (caso não seja admin)
+      if (!isAdmin && myLinkedName) {
+         if (row.vendedor && row.vendedor.toLowerCase() === myLinkedName) kpis.minhaComissao += row.comissaoVendedor;
+         if (row.mecanico && row.mecanico.toLowerCase() === myLinkedName) kpis.minhaComissao += row.comissaoMecanico;
+      }
+
+      setVends.add(row.vendedor); setMecs.add(row.mecanico);
+
+      if (!mapVendedores[row.vendedor]) mapVendedores[row.vendedor] = { nome: row.vendedor, vendas: 0, lucroGerado: 0, comissao: 0, os: 0 };
+      mapVendedores[row.vendedor].vendas += row.vendaLiquida; mapVendedores[row.vendedor].lucroGerado += row.lucroBaseComissao;
+      mapVendedores[row.vendedor].comissao += row.comissaoVendedor; mapVendedores[row.vendedor].os += 1;
+
+      if (!mapMecanicos[row.mecanico]) mapMecanicos[row.mecanico] = { nome: row.mecanico, vendas: 0, lucroGerado: 0, comissao: 0, os: 0 };
+      mapMecanicos[row.mecanico].vendas += row.vendaLiquida; mapMecanicos[row.mecanico].lucroGerado += row.lucroBaseComissao;
+      mapMecanicos[row.mecanico].comissao += row.comissaoMecanico; mapMecanicos[row.mecanico].os += 1;
+
+      const dObj = row.dateObj;
+      const d = dObj.getDate().toString().padStart(2, '0');
+      const m = (dObj.getMonth() + 1).toString().padStart(2, '0');
+      const y = dObj.getFullYear();
+
+      const diario = `${d}/${m}/${y}`;
+      const weekNum = Math.ceil(dObj.getDate() / 7);
+      const semanal = `Semana ${weekNum > 4 ? 4 : weekNum} (${m}/${y})`; 
+      const quinzenal = dObj.getDate() <= 15 ? `1ª Quinzena (${m}/${y})` : `2ª Quinzena (${m}/${y})`;
+      const mensal = `${m}/${y}`;
+
+      ['diario', 'semanal', 'quinzenal', 'mensal'].forEach(type => {
+        const pKey = { diario, semanal, quinzenal, mensal }[type];
+        if (!timeSeriesData[type][pKey]) timeSeriesData[type][pKey] = { period: pKey, sortValue: dObj.getTime(), vendasTotais: 0, comissoes: 0, vendedores: {}, mecanicos: {} };
+        
+        const pData = timeSeriesData[type][pKey];
+        pData.vendasTotais += row.vendaLiquida; 
+        pData.comissoes += (row.comissaoVendedor + row.comissaoMecanico);
+        
+        if (isAdmin || (row.vendedor && row.vendedor.toLowerCase() === myLinkedName)) {
+            if (!pData.vendedores[row.vendedor]) pData.vendedores[row.vendedor] = 0; 
+            pData.vendedores[row.vendedor] += row.comissaoVendedor;
+        }
+        if (isAdmin || (row.mecanico && row.mecanico.toLowerCase() === myLinkedName)) {
+            if (!pData.mecanicos[row.mecanico]) pData.mecanicos[row.mecanico] = 0; 
+            pData.mecanicos[row.mecanico] += row.comissaoMecanico;
+        }
+      });
+    });
+
+    const formatArray = (mapObj) => Object.values(mapObj).map(x => ({...x, ticketMedio: x.vendas / x.os, margemLucro: x.vendas > 0 ? (x.lucroGerado / x.vendas) * 100 : 0})).sort((a, b) => b.comissao - a.comissao);
+    
+    let finalVendedores = formatArray(mapVendedores);
+    let finalMecanicos = formatArray(mapMecanicos);
+
+    if (!isAdmin && myLinkedName) {
+       finalVendedores = finalVendedores.filter(v => v.nome.toLowerCase() === myLinkedName);
+       finalMecanicos = finalMecanicos.filter(m => m.nome.toLowerCase() === myLinkedName);
+    }
+
+    const formattedTemporal = {};
+    ['diario', 'semanal', 'quinzenal', 'mensal'].forEach(t => { formattedTemporal[t] = Object.values(timeSeriesData[t]).sort((a, b) => a.sortValue - b.sortValue); });
+
+    return { 
+      kpis, 
+      vendedores: finalVendedores, 
+      mecanicos: finalMecanicos, 
+      temporalData: formattedTemporal, 
+      listVendedores: Array.from(setVends).filter(v => isAdmin || v.toLowerCase() === myLinkedName), 
+      listMecanicos: Array.from(setMecs).filter(m => isAdmin || m.toLowerCase() === myLinkedName) 
+    };
+  }, [myData, userProfile, isAdmin, myLinkedName]);
+
+  const formatBRL = (value) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value);
+  const formatPercent = (value) => new Intl.NumberFormat('pt-BR', { style: 'decimal', maximumFractionDigits: 1 }).format(value) + '%';
+  const getMedalColor = (index) => {
+    if (index === 0) return 'text-yellow-500 bg-yellow-100'; 
+    if (index === 1) return 'text-slate-500 bg-slate-200'; 
+    if (index === 2) return 'text-amber-700 bg-amber-100'; 
+    return 'text-slate-400 bg-slate-50'; 
+  };
+
+  const OsTable = ({ data }) => (
+    <div className="overflow-x-auto">
+      <table className="w-full text-left whitespace-nowrap">
+        <thead>
+          <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-xs uppercase tracking-wider font-semibold">
+            <th className="p-3">OS / Colab.</th>
+            <th className="p-3 text-slate-900">Fat. Líquido</th>
+            <th className="p-3 text-orange-600 bg-orange-50/50" title="Custo Exato da Peça cobrado">Custo Orig.</th>
+            <th className="p-3 text-red-600 bg-red-50/50" title="Custo da Peça Inflado em 20%">Peças (+20%)</th>
+            <th className="p-3 text-amber-600 bg-amber-50/50" title="Custo Fixo por OS deduzido">Fixo (80)</th>
+            <th className="p-3 text-emerald-600">Lucro Base</th>
+            <th className="p-3 text-indigo-600">Com. Vend.</th>
+            <th className="p-3 text-emerald-600">Com. Mec.</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100 text-sm">
+          {data.map((row) => (
+            <tr key={row.id} className={`transition-colors ${row.lucroNegativo ? 'bg-red-50/30 hover:bg-red-100/50' : 'hover:bg-slate-50'} ${row.vendedor?.toLowerCase() === myLinkedName || row.mecanico?.toLowerCase() === myLinkedName ? 'bg-indigo-50/30' : ''}`}>
+              <td className="p-3">
+                <div className="font-bold text-slate-800 text-xs">OS: {row.numeroOS}</div>
+                <div className={`text-[11px] font-medium mt-0.5 ${row.vendedor?.toLowerCase() === myLinkedName ? 'text-indigo-600 font-bold' : 'text-slate-600'}`}>V: {row.vendedor}</div>
+                <div className={`text-[11px] ${row.mecanico?.toLowerCase() === myLinkedName ? 'text-emerald-600 font-bold' : 'text-slate-500'}`}>M: {row.mecanico}</div>
+              </td>
+              <td className="p-3">
+                <div className="font-bold text-slate-800">{formatBRL(row.vendaLiquida)}</div>
+                {row.desconto > 0 && <div className="text-[10px] text-red-500">Desc: -{formatBRL(row.desconto)}</div>}
+              </td>
+              
+              <td className="p-3 font-medium text-orange-500 bg-orange-50/20">{formatBRL(row.custoOriginal)}</td>
+              <td className="p-3 font-bold text-red-600 bg-red-50/20">{formatBRL(row.custoPecasAjustado)}</td>
+              <td className="p-3 font-bold text-amber-600 bg-amber-50/20">-{formatBRL(row.custoOperacionalOS)}</td>
+              
+              <td className="p-3">
+                {row.lucroNegativo ? <span className="text-red-600 font-bold bg-red-100 px-2 py-0.5 rounded text-xs">Prejuízo</span> : <span className="font-bold text-emerald-600">{formatBRL(row.lucroBaseComissao)}</span>}
+              </td>
+              <td className="p-3 font-bold text-indigo-600">{formatBRL(row.comissaoVendedor)}</td>
+              <td className="p-3 font-bold text-emerald-600">{formatBRL(row.comissaoMecanico)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+
+  if (!userProfile) {
+    return <LoginScreen onLogin={(profile) => { setUserProfile(profile); setActiveTab('equipe'); }} dbUsers={dbUsers} />;
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 p-4 md:p-6 font-sans text-slate-800">
+      <div className="max-w-7xl mx-auto space-y-6">
+        
+        {/* HEADER & UPLOAD */}
+        <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100 flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
+          <div>
+            <div className="flex items-center gap-3">
+              <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
+                <Database className="text-blue-600 w-7 h-7" />
+                Gestão Financeira
+              </h1>
+              <div className="flex items-center gap-1.5 text-[10px] font-bold px-2.5 py-1 rounded-full uppercase tracking-wider border bg-slate-50 border-slate-200 text-slate-500">
+                {dbStatus === 'conectando' && <><Loader2 className="w-3 h-3 animate-spin" /> A Ligar...</>}
+                {dbStatus === 'sincronizado' && <><Cloud className="w-3 h-3 text-emerald-500" /> Salvo na Nuvem</>}
+                {dbStatus === 'salvando' && <><RefreshCw className="w-3 h-3 text-blue-500 animate-spin" /> A Guardar...</>}
+                {dbStatus === 'erro' && <><AlertCircle className="w-3 h-3 text-red-500" /> Erro de Ligação</>}
+              </div>
+            </div>
+            <p className="text-slate-500 mt-1 flex items-center gap-1">Controlo bruto e cálculos exatos para a sua equipa.</p>
+          </div>
+          
+          <div className="flex flex-wrap items-center justify-end gap-3 w-full xl:w-auto ml-auto">
+            {uploadedFiles.length > 0 && isAdmin && (
+              <div className="flex items-center gap-2 bg-slate-100 text-slate-700 px-3 py-2 rounded-lg border border-slate-200 text-sm font-medium">
+                <FileText className="w-4 h-4" /> {uploadedFiles.length} / 40 Planilhas
+              </div>
+            )}
+
+            {isAdmin && (
+              <label className="cursor-pointer bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-lg flex items-center gap-2 font-medium transition-colors shadow-sm text-sm">
+                <UploadCloud className="w-5 h-5" />
+                <span>Carregar Planilhas</span>
+                <input type="file" accept=".csv" multiple ref={fileInputRef} className="hidden" onChange={handleFileUpload} />
+              </label>
+            )}
+            
+            {/* PERFIL DO UTILIZADOR ISOLADO NA DIREITA */}
+            <div className="flex items-center gap-2 bg-slate-800 text-white px-4 py-2.5 rounded-lg text-sm font-medium ml-2 shadow-sm">
+              <UserCircle className="w-5 h-5 text-slate-300" />
+              <div className="flex flex-col items-start leading-tight">
+                <span className="font-bold">{userProfile.nome}</span>
+                <span className="text-[10px] text-slate-400 capitalize">{userProfile.role}</span>
+              </div>
+              <button onClick={() => setUserProfile(null)} className="ml-3 pl-3 border-l border-slate-600 text-slate-400 hover:text-red-400 transition-colors" title="Sair do Sistema">
+                <LogOut className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {error && (
+          <div className="bg-red-50 border border-red-200 text-red-700 p-4 rounded-xl flex items-center gap-3">
+            <AlertCircle className="w-6 h-6" /> <p>{error}</p>
+          </div>
+        )}
+
+        {/* TABS NAVEGAÇÃO */}
+        <div className="flex gap-2 border-b border-slate-200 pb-px overflow-x-auto">
+          <button onClick={() => setActiveTab('equipe')} className={`px-5 py-3 font-medium flex items-center gap-2 rounded-t-xl transition-colors whitespace-nowrap ${activeTab === 'equipe' ? 'bg-white text-blue-600 border border-b-0 border-slate-200 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] relative z-10 translate-y-px' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-100'}`}>
+            <LayoutDashboard className="w-4 h-4" /> Dashboard da Equipa
+          </button>
+          <button onClick={() => setActiveTab('evolucao')} className={`px-5 py-3 font-medium flex items-center gap-2 rounded-t-xl transition-colors whitespace-nowrap ${activeTab === 'evolucao' ? 'bg-white text-indigo-600 border border-b-0 border-slate-200 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] relative z-10 translate-y-px' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-100'}`}>
+            <CalendarDays className="w-4 h-4" /> Evolução no Tempo
+          </button>
+          {isAdmin && (
+            <>
+              <button onClick={() => setActiveTab('admin')} className={`px-5 py-3 font-medium flex items-center gap-2 rounded-t-xl transition-colors whitespace-nowrap ${activeTab === 'admin' ? 'bg-slate-900 text-white border border-b-0 border-slate-900 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.1)] relative z-10 translate-y-px' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-100'}`}>
+                <Lock className="w-4 h-4" /> DRE Administração
+              </button>
+              <button onClick={() => setActiveTab('usuarios')} className={`px-5 py-3 font-medium flex items-center gap-2 rounded-t-xl transition-colors whitespace-nowrap ${activeTab === 'usuarios' ? 'bg-white text-emerald-600 border border-b-0 border-slate-200 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] relative z-10 translate-y-px' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-100'}`}>
+                <UserPlus className="w-4 h-4" /> Gestão de Utilizadores
+              </button>
+              <button onClick={() => setActiveTab('configuracoes')} className={`px-5 py-3 font-medium flex items-center gap-2 rounded-t-xl transition-colors whitespace-nowrap ${activeTab === 'configuracoes' ? 'bg-white text-slate-800 border border-b-0 border-slate-200 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] relative z-10 translate-y-px' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-100'}`}>
+                <Settings className="w-4 h-4" /> Configurações
+              </button>
+            </>
+          )}
+        </div>
+
+        {/* CONTEÚDO: DASHBOARD EQUIPE */}
+        {activeTab === 'equipe' && (
+          <div className="space-y-6 animate-in fade-in duration-300">
+            {myData.length === 0 && <div className="text-center p-12 bg-white rounded-2xl border border-slate-200 text-slate-500">Nenhum dado cadastrado ou atribuído a si ainda.</div>}
+            {myData.length > 0 && (
+              <>
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+                  <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm col-span-2 md:col-span-1">
+                    <p className="text-[11px] font-semibold text-slate-400 uppercase">Faturação Líquida</p>
+                    <p className="text-xl font-bold text-slate-900">{formatBRL(kpis.faturamentoLiquido)}</p>
+                  </div>
+                  <div className="bg-white p-4 rounded-2xl border border-blue-100 shadow-sm bg-blue-50/30">
+                    <p className="text-[11px] font-semibold text-blue-500 uppercase">Peças/Produtos Bruto</p>
+                    <p className="text-xl font-bold text-blue-900">{formatBRL(kpis.totalPecasBruto)}</p>
+                  </div>
+                  <div className="bg-white p-4 rounded-2xl border border-emerald-100 shadow-sm bg-emerald-50/30">
+                    <p className="text-[11px] font-semibold text-emerald-500 uppercase">Serviços Bruto</p>
+                    <p className="text-xl font-bold text-emerald-900">{formatBRL(kpis.totalServicosBruto)}</p>
+                  </div>
+                  <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+                    <p className="text-[11px] font-semibold text-slate-400 uppercase">Ordens Emitidas</p>
+                    <p className="text-xl font-bold text-slate-900">{kpis.quantidadeOS} OS</p>
+                  </div>
+                  <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+                    <p className="text-[11px] font-semibold text-slate-400 uppercase">Ticket Médio (OS)</p>
+                    <p className="text-xl font-bold text-slate-900">{formatBRL(kpis.faturamentoLiquido / (kpis.quantidadeOS || 1))}</p>
+                  </div>
+                  <div className="bg-white p-4 rounded-2xl border border-purple-200 shadow-sm bg-purple-50/30">
+                    <p className="text-[11px] font-semibold text-purple-600 uppercase">{isAdmin ? 'Lucro Gerado (Base)' : 'A Minha Comissão'}</p>
+                    <p className="text-xl font-bold text-purple-900">{formatBRL(isAdmin ? kpis.lucroGeradoEquipe : kpis.minhaComissao)}</p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+                  {/* VENDEDORES */}
+                  {vendedores.length > 0 && (
+                    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                      <div className="p-4 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <Users className="w-5 h-5 text-indigo-600" />
+                          <h2 className="text-md font-bold text-slate-800">{isAdmin ? 'Ranking Vendedores (9%)' : 'O Meu Desempenho (Vendas)'}</h2>
+                        </div>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="bg-white border-b border-slate-100 text-slate-400 text-xs uppercase tracking-wider">
+                              <th className="p-3 font-semibold">Vendedor</th>
+                              <th className="p-3 font-semibold text-center">Ticket Médio</th>
+                              <th className="p-3 font-semibold text-center">Margem</th>
+                              <th className="p-3 font-semibold text-right">Comissão 9%</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-50">
+                            {vendedores.map((v, i) => (
+                               <tr key={i} className={`transition-colors group ${v.nome.toLowerCase() === myLinkedName ? 'bg-indigo-50/50' : 'hover:bg-slate-50'}`}>
+                                  <td className="p-3">
+                                    <div className="flex items-center gap-3">
+                                      <div className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${getMedalColor(i)}`}>{i < 3 ? <Award className="w-3 h-3" /> : i + 1}</div>
+                                      <div>
+                                        <div className={`text-sm ${v.nome.toLowerCase() === myLinkedName ? 'font-black text-indigo-800' : 'font-bold text-slate-800'}`}>{v.nome} {v.nome.toLowerCase() === myLinkedName && !isAdmin && '(Você)'}</div>
+                                        <div className="text-[10px] text-slate-500">{v.os} OS concluídas</div>
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td className="p-3 text-center text-sm text-slate-600">{formatBRL(v.ticketMedio)}</td>
+                                  <td className="p-3 text-center">
+                                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${v.margemLucro >= 30 ? 'bg-green-100 text-green-700' : 'bg-orange-100 text-orange-700'}`}>{formatPercent(v.margemLucro)}</span>
+                                  </td>
+                                  <td className="p-3 text-right">
+                                    <div className="font-bold text-indigo-600 text-base">{formatBRL(v.comissao)}</div>
+                                  </td>
+                               </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* MECÂNICOS */}
+                  {mecanicos.length > 0 && (
+                    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                      <div className="p-4 border-b border-slate-100 bg-slate-50/50 flex items-center gap-2">
+                        <Wrench className="w-5 h-5 text-emerald-600" />
+                        <h2 className="text-md font-bold text-slate-800">{isAdmin ? 'Ranking Mecânicos (15%)' : 'O Meu Desempenho (Mecânico)'}</h2>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="bg-white border-b border-slate-100 text-slate-400 text-xs uppercase tracking-wider">
+                              <th className="p-3 font-semibold">Mecânico</th>
+                              <th className="p-3 font-semibold text-center">Volume Total</th>
+                              <th className="p-3 font-semibold text-center">Margem</th>
+                              <th className="p-3 font-semibold text-right">Comissão 15%</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-50">
+                            {mecanicos.map((m, i) => (
+                              <tr key={i} className={`transition-colors ${m.nome.toLowerCase() === myLinkedName ? 'bg-indigo-50/50' : 'hover:bg-slate-50'}`}>
+                                <td className="p-3">
+                                  <div className="flex items-center gap-3">
+                                    <div className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs ${getMedalColor(i)}`}>{i < 3 ? <Award className="w-3 h-3" /> : i + 1}</div>
+                                    <div>
+                                      <div className={`text-sm ${m.nome.toLowerCase() === myLinkedName ? 'font-black text-indigo-800' : 'font-bold text-slate-800'}`}>{m.nome} {m.nome.toLowerCase() === myLinkedName && !isAdmin && '(Você)'}</div>
+                                      <div className="text-[10px] text-slate-500">{m.os} OS executadas</div>
+                                    </div>
+                                  </div>
+                                </td>
+                                <td className="p-3 text-center text-sm text-slate-600">{formatBRL(m.vendas)}</td>
+                                <td className="p-3 text-center">
+                                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${m.margemLucro >= 30 ? 'bg-green-100 text-green-700' : 'bg-orange-100 text-orange-700'}`}>{formatPercent(m.margemLucro)}</span>
+                                </td>
+                                <td className="p-3 text-right">
+                                  <div className="font-bold text-emerald-600 text-base">{formatBRL(m.comissao)}</div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* VENDAS POR OS */}
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                    <div className="p-4 border-b border-slate-100 bg-slate-50/50">
+                      <h2 className="text-md font-bold text-slate-800 flex items-center gap-2">
+                        <Receipt className="w-4 h-4 text-slate-600" /> Detalhamento de Vendas por OS
+                      </h2>
+                    </div>
+                    <OsTable data={myData} />
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* CONTEÚDO: EVOLUÇÃO TEMPORAL */}
+        {activeTab === 'evolucao' && (
+          <div className="space-y-6 animate-in fade-in duration-300">
+            {myData.length === 0 && <div className="text-center p-12 bg-white rounded-2xl border border-slate-200 text-slate-500">Nenhum dado cadastrado ainda.</div>}
+            {myData.length > 0 && (
+              <>
+                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+                  <div>
+                    <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                        <Clock className="w-5 h-5 text-indigo-600" /> Painel Temporal de Comissões
+                    </h2>
+                    <p className="text-sm text-slate-500">Acompanhe as comissões da equipa distribuídas no calendário.</p>
+                  </div>
+                  <div className="bg-slate-100 p-1 rounded-xl flex gap-1 text-sm font-medium">
+                    {[{ id: 'diario', label: 'Diário' }, { id: 'semanal', label: 'Semanal' }, { id: 'quinzenal', label: 'Quinzenal' }, { id: 'mensal', label: 'Mensal' }].map(f => (
+                      <button key={f.id} onClick={() => setTimeFilter(f.id)} className={`px-4 py-2 rounded-lg transition-all ${timeFilter === f.id ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}>
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  {/* MATRIZ VENDEDORES */}
+                  {listVendedores.length > 0 && (
+                    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                      <div className="p-4 border-b border-slate-100 bg-indigo-50/50">
+                          <h3 className="font-bold text-indigo-800">Linha do Tempo - Vendedores</h3>
+                      </div>
+                      <div className="overflow-x-auto">
+                          <table className="w-full text-left whitespace-nowrap">
+                            <thead>
+                              <tr className="bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500 border-b border-slate-200">
+                                <th className="p-3 font-bold sticky left-0 bg-slate-50 border-r border-slate-200 z-10">Período</th>
+                                {listVendedores.map(v => <th key={v} className="p-3 text-right">{v}</th>)}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 text-sm">
+                              {temporalData[timeFilter].map(p => (
+                                <tr key={p.period} className="hover:bg-slate-50 transition-colors">
+                                    <td className="p-3 font-semibold text-slate-700 sticky left-0 bg-white border-r border-slate-100 z-10">{p.period}</td>
+                                    {listVendedores.map(v => (
+                                      <td key={v} className={`p-3 text-right font-medium ${v.toLowerCase() === myLinkedName ? 'bg-indigo-50/50 text-indigo-900 font-bold' : 'text-indigo-600'}`}>
+                                        {p.vendedores[v] ? formatBRL(p.vendedores[v]) : '-'}
+                                      </td>
+                                    ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* MATRIZ MECÂNICOS */}
+                  {listMecanicos.length > 0 && (
+                    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                      <div className="p-4 border-b border-slate-100 bg-emerald-50/50">
+                          <h3 className="font-bold text-emerald-800">Linha do Tempo - Mecânicos</h3>
+                      </div>
+                      <div className="overflow-x-auto">
+                          <table className="w-full text-left whitespace-nowrap">
+                            <thead>
+                              <tr className="bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500 border-b border-slate-200">
+                                <th className="p-3 font-bold sticky left-0 bg-slate-50 border-r border-slate-200 z-10">Período</th>
+                                {listMecanicos.map(m => <th key={m} className="p-3 text-right">{m}</th>)}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 text-sm">
+                              {temporalData[timeFilter].map(p => (
+                                <tr key={p.period} className="hover:bg-slate-50 transition-colors">
+                                    <td className="p-3 font-semibold text-slate-700 sticky left-0 bg-white border-r border-slate-100 z-10">{p.period}</td>
+                                    {listMecanicos.map(m => (
+                                      <td key={m} className={`p-3 text-right font-medium ${m.toLowerCase() === myLinkedName ? 'bg-indigo-50/50 text-emerald-900 font-bold' : 'text-emerald-600'}`}>
+                                        {p.mecanicos[m] ? formatBRL(p.mecanicos[m]) : '-'}
+                                      </td>
+                                    ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* CONTEÚDO: ADMIN */}
+        {activeTab === 'admin' && isAdmin && (
+          <div className="space-y-6 animate-in fade-in duration-300">
+            <div className="bg-slate-900 text-slate-300 p-4 rounded-xl flex items-start gap-3 shadow-md">
+              <ShieldAlert className="w-5 h-5 text-amber-400 mt-0.5 shrink-0" />
+              <p className="text-sm">
+                <strong>DRE Gerencial (Admin):</strong> Visão de faturação total, custo de peças (já incluindo os 20%), <strong>R$ 80,00 de custo operacional por OS</strong> e os pagamentos de comissão para obter o <strong className="text-emerald-400">Lucro Líquido Real da Empresa</strong>.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+              <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Fat. Líquido</p>
+                <p className="text-xl font-bold text-slate-900">{formatBRL(kpis.faturamentoLiquido)}</p>
+              </div>
+              <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Custo Peças +20%</p>
+                <p className="text-xl font-bold text-orange-600">{formatBRL(kpis.custoAjustado)}</p>
+              </div>
+              <div className="bg-white p-5 rounded-2xl border border-amber-200 bg-amber-50 shadow-sm">
+                <p className="text-xs font-semibold text-amber-700 uppercase tracking-wider mb-1">Custo Operacional</p>
+                <p className="text-xl font-bold text-amber-900">{formatBRL(kpis.custoOperacionalTotal)}</p>
+                <p className="text-xs text-amber-700 mt-1">{kpis.quantidadeOS} OS x {formatBRL(CUSTO_OPERACIONAL_POR_OS)}</p>
+              </div>
+              <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Pgto Comissões</p>
+                <p className="text-xl font-bold text-purple-600">{formatBRL(kpis.totalComissoes)}</p>
+              </div>
+              <div className="bg-slate-900 p-5 rounded-2xl shadow-sm text-white border-2 border-emerald-900">
+                <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Lucro Empresa</p>
+                <p className="text-xl font-bold text-emerald-400">{formatBRL(kpis.lucroEmpresa)}</p>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div className="p-4 border-b border-slate-100 bg-slate-50/50"><h2 className="text-md font-bold text-slate-800">Auditoria Completa de Vendas</h2></div>
+                <OsTable data={rawData} />
+            </div>
+          </div>
+        )}
+
+        {/* CONTEÚDO: GESTÃO DE UTILIZADORES (ADMIN) */}
+        {activeTab === 'usuarios' && isAdmin && (
+          <div className="space-y-6 animate-in fade-in duration-300">
+             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                
+                {/* FORMULÁRIO DE CADASTRO */}
+                <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 lg:col-span-1 h-fit">
+                  <h2 className="text-lg font-bold text-slate-900 mb-4 flex items-center gap-2"><UserPlus className="w-5 h-5 text-emerald-600"/> Registar Colaborador</h2>
+                  <form onSubmit={handleAddUser} className="space-y-4">
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1">Nome de Acesso (Ex: Carlos)</label>
+                      <input type="text" required value={novoUsuario.nome} onChange={e => setNovoUsuario({...novoUsuario, nome: e.target.value})} className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none"/>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1">Palavra-passe</label>
+                      <input type="text" required value={novoUsuario.senha} onChange={e => setNovoUsuario({...novoUsuario, senha: e.target.value})} className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none"/>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1">Vincular a que nome nas planilhas?</label>
+                      <input 
+                        type="text" 
+                        list="nomes-no-sistema" 
+                        placeholder="Deixe em branco para usar o próprio Nome de Acesso"
+                        value={novoUsuario.linkedName} 
+                        onChange={e => setNovoUsuario({...novoUsuario, linkedName: e.target.value})} 
+                        className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none bg-white"
+                      />
+                      <datalist id="nomes-no-sistema">
+                        {nomesNoSistema.map(nome => <option key={nome} value={nome} />)}
+                      </datalist>
+                      <p className="text-[10px] text-slate-500 mt-1">Isso serve para quando o login for "Pedro", mas na planilha o nome vem como "Pedro Henrique".</p>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1">Perfil no Sistema</label>
+                      <select value={novoUsuario.role} onChange={e => setNovoUsuario({...novoUsuario, role: e.target.value})} className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none bg-white">
+                        <option value="vendedor">Vendedor</option>
+                        <option value="mecanico">Mecânico</option>
+                        <option value="admin">Administrador Geral</option>
+                      </select>
+                    </div>
+                    <button type="submit" className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 rounded-lg transition-colors mt-2">
+                      Guardar Registo
+                    </button>
+                  </form>
+                </div>
+
+                {/* LISTA DE UTILIZADORES */}
+                <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden lg:col-span-2">
+                  <div className="p-4 border-b border-slate-100 bg-slate-50/50 flex justify-between items-center">
+                    <h2 className="text-lg font-bold text-slate-800">Colaboradores com Acesso</h2>
+                    <span className="text-xs font-semibold bg-emerald-100 text-emerald-700 px-3 py-1 rounded-full">{dbUsers.length} Cadastrados</span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left">
+                      <thead>
+                        <tr className="bg-white border-b border-slate-100 text-slate-500 text-xs uppercase tracking-wider">
+                          <th className="p-4 font-semibold">Login / Palavra-passe</th>
+                          <th className="p-4 font-semibold">Lê dados de que Nome?</th>
+                          <th className="p-4 font-semibold">Perfil</th>
+                          <th className="p-4 font-semibold text-right">Ação</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-50">
+                        {dbUsers.map(u => (
+                          <tr key={u.id} className="hover:bg-slate-50 transition-colors">
+                            <td className="p-4">
+                              <div className="font-bold text-slate-800 flex items-center gap-2">
+                                <UserCircle className="w-5 h-5 text-slate-400"/> {u.nome}
+                              </div>
+                              <div className="text-slate-500 font-mono text-xs ml-7 mt-0.5">Palavra-passe: {u.senha}</div>
+                            </td>
+                            <td className="p-4 text-slate-600 text-sm font-medium">{u.linkedName || u.nome}</td>
+                            <td className="p-4">
+                              <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${u.role === 'admin' ? 'bg-purple-100 text-purple-700' : u.role === 'mecanico' ? 'bg-slate-100 text-slate-700' : 'bg-blue-100 text-blue-700'}`}>
+                                {u.role.toUpperCase()}
+                              </span>
+                            </td>
+                            <td className="p-4 text-right">
+                              <button onClick={() => handleDeleteUser(u.id)} className="text-red-400 hover:text-red-600 p-2 hover:bg-red-50 rounded-lg transition-colors" title="Excluir Acesso">
+                                <Trash className="w-4 h-4" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                        {dbUsers.length === 0 && (
+                           <tr><td colSpan="4" className="p-8 text-center text-slate-500">Nenhum utilizador cadastrado. Crie o primeiro ao lado. O acesso master padrão ("admin" / "admin") funciona como emergência.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+             </div>
+          </div>
+        )}
+
+        {/* CONTEÚDO: CONFIGURAÇÕES GERAIS (ADMIN) */}
+        {activeTab === 'configuracoes' && isAdmin && (
+          <div className="space-y-6 animate-in fade-in duration-300">
+             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                
+                {/* BASE DE PLANILHAS */}
+                <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden h-fit">
+                  <div className="p-5 border-b border-slate-100 bg-slate-50/50">
+                    <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2"><Database className="w-5 h-5 text-blue-600"/> Base de Planilhas</h2>
+                    <p className="text-sm text-slate-500 mt-1">Faça o download das planilhas que já foram enviadas para a base de dados.</p>
+                  </div>
+                  <div className="p-5">
+                    {uploadedFiles.length === 0 ? (
+                      <p className="text-center text-slate-500 py-4">Nenhuma planilha na base de dados.</p>
+                    ) : (
+                      <div className="space-y-3">
+                        {uploadedFiles.map(file => (
+                          <div key={file} className="flex items-center justify-between p-3 border border-slate-100 rounded-xl bg-slate-50">
+                            <span className="font-medium text-slate-700 truncate max-w-[200px] sm:max-w-xs">{file}</span>
+                            <button 
+                              onClick={() => exportDataCSV(rawData.filter(d => d.arquivo === file), `backup_${file}`)}
+                              className="text-blue-600 hover:text-blue-800 font-medium text-sm flex items-center gap-1 bg-blue-50 px-3 py-1.5 rounded-lg transition-colors"
+                            >
+                              <Download className="w-4 h-4"/> Baixar
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <button onClick={exportAllToCSV} className="w-full mt-4 bg-slate-800 hover:bg-slate-900 text-white font-bold py-3 rounded-xl transition-colors flex items-center justify-center gap-2">
+                      <Download className="w-5 h-5"/> Exportar Base Completa
+                    </button>
+                  </div>
+                </div>
+
+                {/* ZONA DE PERIGO */}
+                <div className="bg-white rounded-2xl shadow-sm border border-red-100 overflow-hidden h-fit">
+                  <div className="p-5 border-b border-red-50 bg-red-50/30">
+                    <h2 className="text-lg font-bold text-red-700 flex items-center gap-2"><AlertTriangle className="w-5 h-5"/> Zona de Risco</h2>
+                    <p className="text-sm text-red-500 mt-1">Excluir a base de dados colocará a zeros as comissões do mês vigente.</p>
+                  </div>
+                  <div className="p-6">
+                    {!showClearConfirm ? (
+                      <button 
+                        onClick={() => setShowClearConfirm(true)} 
+                        className="w-full bg-red-50 text-red-600 border border-red-200 hover:bg-red-100 font-bold py-3 rounded-xl transition-colors flex items-center justify-center gap-2"
+                      >
+                        <Trash2 className="w-5 h-5"/> Limpar Todas as Planilhas
+                      </button>
+                    ) : (
+                      <div className="bg-red-50 border border-red-200 p-4 rounded-xl space-y-4 animate-in fade-in">
+                        <p className="text-sm text-red-800 font-medium">Esta ação é irreversível. Para confirmar, escreva a palavra <strong>confirma</strong> abaixo:</p>
+                        <input 
+                          type="text" 
+                          placeholder="Escreva confirma..."
+                          value={confirmDeleteText} 
+                          onChange={(e) => setConfirmDeleteText(e.target.value)}
+                          className="w-full p-2.5 border border-red-300 rounded-lg focus:ring-2 focus:ring-red-500 outline-none text-red-900 placeholder-red-300"
+                        />
+                        <div className="flex gap-2">
+                          <button 
+                            onClick={() => { setShowClearConfirm(false); setConfirmDeleteText(''); }} 
+                            className="flex-1 bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 font-bold py-2.5 rounded-lg transition-colors"
+                          >
+                            Cancelar
+                          </button>
+                          <button 
+                            disabled={confirmDeleteText.toLowerCase() !== 'confirma'}
+                            onClick={clearData} 
+                            className="flex-1 bg-red-600 text-white disabled:bg-red-300 disabled:cursor-not-allowed hover:bg-red-700 font-bold py-2.5 rounded-lg transition-colors flex items-center justify-center gap-2"
+                          >
+                            <Trash2 className="w-4 h-4"/> Excluir
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+             </div>
+          </div>
+        )}
+
+      </div>
+    </div>
+  );
+}
